@@ -6,7 +6,7 @@ import { TypeBadge } from './TypeBadge';
 import { Heart } from 'lucide-react';
 import { motion } from 'framer-motion';
 
-export const PokemonCard = ({ pokemon }) => {
+export const PokemonCard = React.forwardRef(({ pokemon }, ref) => {
     const { toggleFavorite, isFavorite } = usePokemon();
     const isFav = isFavorite(pokemon.id);
 
@@ -19,6 +19,7 @@ export const PokemonCard = ({ pokemon }) => {
 
     return (
         <motion.div
+            ref={ref}
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             whileHover={{ scale: 1.03, y: -8, rotate: 0.5 }}
@@ -80,4 +81,6 @@ export const PokemonCard = ({ pokemon }) => {
             </div>
         </motion.div>
     );
-};
+});
+
+PokemonCard.displayName = 'PokemonCard';
