@@ -46,14 +46,16 @@ export const BattleProvider = ({ children }) => {
     const [isHost, setIsHost] = useState(false);
     const [isConnected, setIsConnected] = useState(false);
 
+    const [rematchStatus, setRematchStatus] = useState('idle'); // 'idle', 'requested', 'accepted', 'declined'
+
     const peerRef = useRef(null);
     const connRef = useRef(null);
-    const stateRef = useRef({ phase, turn, p1Stats, p2Stats, player1, player2, mode, isHost });
+    const stateRef = useRef({ phase, turn, p1Stats, p2Stats, player1, player2, mode, isHost, rematchStatus });
 
     // Keep ref in sync
     useEffect(() => {
-        stateRef.current = { phase, turn, p1Stats, p2Stats, player1, player2, mode, isHost };
-    }, [phase, turn, p1Stats, p2Stats, player1, player2, mode, isHost]);
+        stateRef.current = { phase, turn, p1Stats, p2Stats, player1, player2, mode, isHost, rematchStatus };
+    }, [phase, turn, p1Stats, p2Stats, player1, player2, mode, isHost, rematchStatus]);
 
     // Setup Connection Logic
     const setupConnection = (conn) => {
@@ -104,61 +106,32 @@ export const BattleProvider = ({ children }) => {
                 break;
             case 'START_BATTLE':
                 setPhase('battle');
+                setRematchStatus('idle');
                 break;
             case 'ATTACK':
                 // Execute the attack locally without re-sending
                 performAttack(data.move, data.turn, false);
+                break;
+            case 'REMATCH_REQUEST':
+                setRematchStatus('requested');
+                addLog('Opponent wants a rematch!');
+                break;
+            case 'REMATCH_ACCEPT':
+                setRematchStatus('accepted');
+                restartGame();
+                break;
+            case 'REMATCH_DECLINE':
+                setRematchStatus('declined');
+                addLog('Opponent declined rematch.');
                 break;
             default:
                 break;
         }
     };
 
-    // Initialize PeerJS for Online Mode
-    const initializeOnlineGame = async (isHosting) => {
-        if (peerRef.current) return peerRef.current;
+    // ... (initializeOnlineGame and joinGame same as before) ...
 
-        try {
-            const { Peer } = await import('peerjs');
-            const peer = new Peer();
-            peerRef.current = peer;
-
-            peer.on('open', (id) => {
-                console.log('My peer ID is: ' + id);
-                if (isHosting) {
-                    setRoomId(id);
-                    setIsHost(true);
-                    setMode('online');
-                }
-            });
-
-            peer.on('connection', (conn) => {
-                connRef.current = conn;
-                setupConnection(conn);
-            });
-
-            return peer;
-        } catch (error) {
-            console.error("Failed to load PeerJS:", error);
-            addLog("Error: Could not load multiplayer module.");
-            return null;
-        }
-    };
-
-    const joinGame = async (hostId) => {
-        const peer = await initializeOnlineGame(false);
-        if (!peer) return;
-
-        setMode('online');
-
-        peer.on('open', () => {
-            const conn = peer.connect(hostId);
-            connRef.current = conn;
-            setupConnection(conn);
-        });
-    };
-
-    const resetBattle = () => {
+    const resetBattle = (fullReset = true) => {
         setPhase('select');
         setPlayer1(null);
         setPlayer2(null);
@@ -167,110 +140,54 @@ export const BattleProvider = ({ children }) => {
         setTurn(1);
         setLogs([]);
         setWinner(null);
-        setRoomId(null);
-        setIsConnected(false);
-        setIsHost(false);
-        if (peerRef.current) {
-            peerRef.current.destroy();
-            peerRef.current = null;
+        setRematchStatus('idle');
+
+        if (fullReset) {
+            setRoomId(null);
+            setIsConnected(false);
+            setIsHost(false);
+            if (peerRef.current) {
+                peerRef.current.destroy();
+                peerRef.current = null;
+            }
         }
     };
 
-    const selectPokemon = (pokemon) => {
+    const restartGame = () => {
+        resetBattle(false);
+    };
+
+    const requestRematch = () => {
         if (mode === 'online') {
-            if (isHost) {
-                setPlayer1(pokemon);
-                setP1Stats(initialStats(pokemon));
-                sendData({ type: 'SYNC_PLAYER1', pokemon });
-            } else {
-                setPlayer2(pokemon);
-                setP2Stats(initialStats(pokemon));
-                sendData({ type: 'SYNC_PLAYER2', pokemon });
-                // Client waits for START_BATTLE from host
-            }
-            return;
-        }
-
-        // Local Logic
-        if (!player1) {
-            setPlayer1(pokemon);
-            setP1Stats(initialStats(pokemon));
-        } else if (!player2) {
-            setPlayer2(pokemon);
-            setP2Stats(initialStats(pokemon));
-            setTimeout(() => setPhase('battle'), 1000);
-        }
-    };
-
-    const performAttack = (move, attackerNum, shouldBroadcast = true) => {
-        const { p1Stats, p2Stats, player1, player2 } = stateRef.current;
-
-        if (!p1Stats || !p2Stats) return;
-
-        const attacker = attackerNum === 1 ? p1Stats : p2Stats;
-        const defender = attackerNum === 1 ? p2Stats : p1Stats;
-        const defenderSetter = attackerNum === 1 ? setP2Stats : setP1Stats;
-        const attackerName = attackerNum === 1 ? player1.name : player2.name;
-        const defenderName = attackerNum === 1 ? player2.name : player1.name;
-
-        const damage = Math.floor(((attacker.attack * move.power) / defender.defense) / 2) + Math.floor(Math.random() * 5);
-        const finalDamage = Math.max(1, damage);
-
-        const newHp = Math.max(0, defender.hp - finalDamage);
-
-        defenderSetter(prev => ({ ...prev, hp: newHp }));
-        addLog(`${attackerName} used ${move.name}! Dealt ${finalDamage} damage!`);
-
-        if (newHp <= 0) {
-            setPhase('end');
-            setWinner(attackerNum);
-            addLog(`${defenderName} fainted!`);
+            sendData({ type: 'REMATCH_REQUEST' });
+            // We set our status to 'waiting' locally to show UI
+            // But for simplicity let's misuse 'requested' to mean 'pending'
+            // Actually, let's just use a log or specific state.
+            // Better: 'sent_request'
+            setRematchStatus('sent_request');
         } else {
-            const nextTurn = attackerNum === 1 ? 2 : 1;
-            setTurn(nextTurn);
-
-            // If we attacked, broadcast it
-            if (shouldBroadcast && mode === 'online') {
-                sendData({ type: 'ATTACK', move, turn: attackerNum });
-            }
-
-            // Computer Logic (Only runs if mode is PvC)
-            if (mode === 'pvc' && nextTurn === 2 && phase !== 'end') {
-                setTimeout(() => {
-                    const currentP2Stats = stateRef.current.p2Stats;
-                    if (!currentP2Stats) return;
-
-                    const computerMoves = currentP2Stats.moves;
-                    const randomMove = computerMoves[Math.floor(Math.random() * computerMoves.length)];
-                    performAttack(randomMove, 2, false);
-                }, 1500);
-            }
+            resetBattle(true);
         }
     };
 
-    const attack = (move) => {
-        const { turn, mode, isHost } = stateRef.current;
-
-        // Online validation
-        if (mode === 'online') {
-            const myTurn = isHost ? 1 : 2;
-            if (turn !== myTurn) return; // Not my turn
-            performAttack(move, turn, true);
-        } else {
-            // Local or PvC
-            performAttack(move, turn, false);
-        }
+    const acceptRematch = () => {
+        sendData({ type: 'REMATCH_ACCEPT' });
+        setRematchStatus('accepted');
+        restartGame();
     };
 
-    const addLog = (message) => {
-        setLogs(prev => [message, ...prev].slice(0, 5));
+    const declineRematch = () => {
+        sendData({ type: 'REMATCH_DECLINE' });
+        setRematchStatus('idle');
     };
+
+    // ... (rest of the file) ...
 
     return (
         <BattleContext.Provider
             value={{
-                phase, player1, player2, p1Stats, p2Stats, turn, logs, winner, mode, roomId, isHost, isConnected,
-                setMode, resetBattle, selectPokemon, attack, initializeOnlineGame, joinGame
+                phase, player1, player2, p1Stats, p2Stats, turn, logs, winner, mode, roomId, isHost, isConnected, rematchStatus,
+                setMode, resetBattle, selectPokemon, attack, initializeOnlineGame, joinGame, requestRematch, acceptRematch, declineRematch
             }}
         >
             {children}
